@@ -1,0 +1,1098 @@
+local cloneref = cloneref or function(obj) return obj end
+local Players: Players = cloneref(game:GetService("Players"))
+local RunService: RunService = cloneref(game:GetService("RunService"))
+local Workspace: Workspace = cloneref(game:GetService("Workspace"))
+local UserInputService: UserInputService = cloneref(game:GetService("UserInputService"))
+local TweenService: TweenService = cloneref(game:GetService("TweenService"))
+local ReplicatedStorage: ReplicatedStorage = cloneref(game:GetService("ReplicatedStorage"))
+local CoreGui: CoreGui = cloneref(game:GetService("CoreGui"))
+
+local LocalPlayer = Players.LocalPlayer
+local Camera = Workspace.CurrentCamera
+
+if getgenv().Zinco99Cleanup then
+	pcall(getgenv().Zinco99Cleanup)
+end
+
+local connections: { RBXScriptConnection } = {}
+local espObjects: { [Instance]: { bb: BillboardGui, lbl: TextLabel } } = {}
+local originalHitboxes: { [BasePart]: { size: Vector3, trans: number } } = {}
+
+local State = {
+	killAura = false,
+	hitbox = false,
+	esp = true,
+	godMode = false,
+	infJump = false,
+	fly = false,
+	speedEnabled = false,
+	autoCampfire = false,
+	walkSpeed = 28,
+	flySpeed = 48,
+	hitboxSize = 15,
+	auraRange = 28,
+	minimized = false,
+	flyVertical = 0, -- -1 للنزول، 0 ثابت، 1 للصعود
+}
+
+local function track(conn: RBXScriptConnection): RBXScriptConnection
+	table.insert(connections, conn)
+	return conn
+end
+
+local function getGuiParent(): Instance
+	local ok, hui = pcall(function()
+		return gethui and gethui()
+	end)
+	if ok and hui then
+		return hui
+	end
+	return CoreGui
+end
+
+local guiParent = getGuiParent()
+local ROOT_NAME = "ZINCO_99Nights_Hub"
+local ESP_FOLDER_NAME = "Zinco99EspFolder"
+
+local function restoreHitboxes()
+	for part, data in pairs(originalHitboxes) do
+		if part and part.Parent then
+			pcall(function()
+				part.Size = data.size
+				part.Transparency = data.trans
+			end)
+		end
+	end
+	table.clear(originalHitboxes)
+end
+
+local function clearEsp()
+	for obj, data in pairs(espObjects) do
+		if data and data.bb then
+			pcall(function()
+				data.bb:Destroy()
+			end)
+		end
+		espObjects[obj] = nil
+	end
+end
+
+local function cleanup()
+	for _, conn in ipairs(connections) do
+		if conn and conn.Disconnect then
+			pcall(function()
+				conn:Disconnect()
+			end)
+		end
+	end
+	table.clear(connections)
+	restoreHitboxes()
+	clearEsp()
+
+	local oldGui = guiParent:FindFirstChild(ROOT_NAME)
+	if oldGui then
+		pcall(function()
+			oldGui:Destroy()
+		end)
+	end
+	local oldFolder = guiParent:FindFirstChild(ESP_FOLDER_NAME)
+	if oldFolder then
+		pcall(function()
+			oldFolder:Destroy()
+		end)
+	end
+end
+
+getgenv().Zinco99Cleanup = cleanup
+
+-- تجميع أسماء الأدوات والحاويات والحقائب من ReplicatedStorage
+local knownItemNames: { [string]: boolean } = {}
+for _, folderName in ipairs({ "Tools", "Containers", "ItemBags" }) do
+	local f = ReplicatedStorage:FindFirstChild(folderName)
+	if f then
+		for _, item in ipairs(f:GetDescendants()) do
+			if item.Name ~= "" then
+				knownItemNames[string.lower(item.Name)] = true
+			end
+		end
+	end
+end
+
+local function getCharacterParts()
+	local char = LocalPlayer.Character
+	if not char then
+		return nil, nil, nil
+	end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	local root = char:FindFirstChild("HumanoidRootPart") :: BasePart?
+	return char, hum, root
+end
+
+local function getEntityRoot(inst: Instance): BasePart?
+	if inst:IsA("BasePart") then
+		return inst
+	end
+	if inst:IsA("Model") then
+		local hrp = inst:FindFirstChild("HumanoidRootPart")
+			or inst:FindFirstChild("RootPart")
+			or inst:FindFirstChild("TouchZone")
+			or inst:FindFirstChild("Torso")
+			or inst:FindFirstChild("Torso2")
+		if hrp and hrp:IsA("BasePart") then
+			return hrp
+		end
+		if inst.PrimaryPart and inst.PrimaryPart:IsA("BasePart") then
+			return inst.PrimaryPart
+		end
+		for _, child in ipairs(inst:GetDescendants()) do
+			if child:IsA("BasePart") then
+				return child
+			end
+		end
+	end
+	return nil
+end
+
+local function isMapMob(inst: Instance): boolean
+	if not inst:IsA("Model") or inst == LocalPlayer.Character then
+		return false
+	end
+	if Players:GetPlayerFromCharacter(inst) then
+		return false
+	end
+	local charsFolder = Workspace:FindFirstChild("Characters")
+	if charsFolder and inst:IsDescendantOf(charsFolder) then
+		return true
+	end
+	local lower = string.lower(inst.Name)
+	return string.find(lower, "wolf", 1, true) ~= nil
+		or string.find(lower, "bear", 1, true) ~= nil
+		or string.find(lower, "deer", 1, true) ~= nil
+		or string.find(lower, "owl", 1, true) ~= nil
+		or string.find(lower, "ram", 1, true) ~= nil
+		or string.find(lower, "cat", 1, true) ~= nil
+		or string.find(lower, "bat", 1, true) ~= nil
+		or string.find(lower, "frog", 1, true) ~= nil
+		or string.find(lower, "bunny", 1, true) ~= nil
+		or string.find(lower, "cultist", 1, true) ~= nil
+		or string.find(lower, "elf", 1, true) ~= nil
+end
+
+local function isFuelOrWood(inst: Instance): boolean
+	local lower = string.lower(inst.Name)
+	return string.find(lower, "wood", 1, true) ~= nil
+		or string.find(lower, "log", 1, true) ~= nil
+		or string.find(lower, "fuel", 1, true) ~= nil
+		or string.find(lower, "coal", 1, true) ~= nil
+		or string.find(lower, "scrap", 1, true) ~= nil
+		or string.find(lower, "stick", 1, true) ~= nil
+		or string.find(lower, "branch", 1, true) ~= nil
+end
+
+local function isMapItem(inst: Instance): boolean
+	if not (inst:IsA("Model") or inst:IsA("BasePart") or inst:IsA("Tool")) then
+		return false
+	end
+	if LocalPlayer.Character and inst:IsDescendantOf(LocalPlayer.Character) then
+		return false
+	end
+	local charsFolder = Workspace:FindFirstChild("Characters")
+	if charsFolder and inst:IsDescendantOf(charsFolder) then
+		return false
+	end
+	if isMapMob(inst) then
+		return false
+	end
+
+	local lower = string.lower(inst.Name)
+	if knownItemNames[lower] or isFuelOrWood(inst) then
+		return true
+	end
+
+	return inst:IsA("Tool")
+		or string.find(lower, "food", 1, true) ~= nil
+		or string.find(lower, "meat", 1, true) ~= nil
+		or string.find(lower, "berry", 1, true) ~= nil
+		or string.find(lower, "bandage", 1, true) ~= nil
+		or string.find(lower, "med", 1, true) ~= nil
+		or string.find(lower, "bag", 1, true) ~= nil
+		or string.find(lower, "chest", 1, true) ~= nil
+		or string.find(lower, "container", 1, true) ~= nil
+		or string.find(lower, "horn", 1, true) ~= nil
+		or string.find(lower, "axe", 1, true) ~= nil
+		or string.find(lower, "flashlight", 1, true) ~= nil
+end
+
+local function triggerInteractions(target: Instance)
+	for _, desc in ipairs(target:GetDescendants()) do
+		if desc:IsA("ProximityPrompt") then
+			pcall(function()
+				fireproximityprompt(desc)
+			end)
+		elseif desc:IsA("ClickDetector") and type(fireclickdetector) == "function" then
+			pcall(function()
+				fireclickdetector(desc)
+			end)
+		end
+	end
+end
+
+local function findCampfirePart(): BasePart?
+	for _, desc in ipairs(Workspace:GetDescendants()) do
+		local lower = string.lower(desc.Name)
+		if string.find(lower, "campfire", 1, true) or string.find(lower, "bonfire", 1, true) or string.find(lower, "mainfire", 1, true) then
+			local part = getEntityRoot(desc)
+			if part and part.Position.Magnitude < 3500 then
+				return part
+			end
+		end
+	end
+	for _, desc in ipairs(Workspace:GetDescendants()) do
+		local lower = string.lower(desc.Name)
+		if string.find(lower, "fire", 1, true) or string.find(lower, "camp", 1, true) then
+			local part = getEntityRoot(desc)
+			if part and part.Position.Magnitude < 3500 then
+				return part
+			end
+		end
+	end
+	return nil
+end
+
+local function moveTargetNear(inst: Instance, originCF: CFrame, radius: number)
+	local part = getEntityRoot(inst)
+	if not part or part.Anchored then
+		return false
+	end
+	local ok = pcall(function()
+		local offset = CFrame.new(math.random(-radius, radius), 2.5, -math.random(2, math.max(3, radius + 2)))
+		if inst:IsA("Model") then
+			inst:PivotTo(originCF * offset)
+		else
+			part.CFrame = originCF * offset
+		end
+		part.AssemblyLinearVelocity = Vector3.zero
+	end)
+	if ok then
+		triggerInteractions(inst)
+	end
+	return ok
+end
+
+-- Bring Items
+local function bringAllItems()
+	local _, _, root = getCharacterParts()
+	if not root then
+		return
+	end
+
+	local count = 0
+	for _, desc in ipairs(Workspace:GetDescendants()) do
+		if count >= 65 then
+			break
+		end
+		if isMapItem(desc) then
+			local part = getEntityRoot(desc)
+			if part and not part.Anchored and (part.Position - root.Position).Magnitude > 6 then
+				if moveTargetNear(desc, root.CFrame, 4) then
+					count += 1
+				end
+			end
+		end
+	end
+end
+
+-- Auto Campfire: جلب الخشب والوقود للنار وتكبيرها تلقائياً
+local function feedCampfireStep()
+	local firePart = findCampfirePart()
+	if not firePart then
+		return
+	end
+
+	local fed = 0
+	for _, desc in ipairs(Workspace:GetDescendants()) do
+		if fed >= 12 then
+			break
+		end
+		if isFuelOrWood(desc) then
+			local part = getEntityRoot(desc)
+			if part and not part.Anchored and (part.Position - firePart.Position).Magnitude > 8 then
+				if moveTargetNear(desc, firePart.CFrame, 3) then
+					fed += 1
+				end
+			end
+		end
+	end
+
+	triggerInteractions(firePart.Parent or firePart)
+end
+
+-- انتقال للمخيم / النار
+local function tpCampfire()
+	local _, _, root = getCharacterParts()
+	local firePart = findCampfirePart()
+	if root and firePart then
+		pcall(function()
+			root.CFrame = firePart.CFrame * CFrame.new(0, 4, 6)
+		end)
+	end
+end
+
+-- ESP للوحوش والأغراض
+local espFolder = Instance.new("Folder")
+espFolder.Name = ESP_FOLDER_NAME
+espFolder.Parent = guiParent
+
+local function attachEsp(inst: Instance)
+	if not State.esp or espObjects[inst] then
+		return
+	end
+	local mob = isMapMob(inst)
+	local item = not mob and isMapItem(inst)
+	if not mob and not item then
+		return
+	end
+
+	local part = getEntityRoot(inst)
+	if not part then
+		return
+	end
+
+	local bb = Instance.new("BillboardGui")
+	bb.Name = "ZincoTag"
+	bb.Adornee = part
+	bb.Size = UDim2.new(0, 195, 0, 26)
+	bb.StudsOffset = Vector3.new(0, 2.8, 0)
+	bb.AlwaysOnTop = true
+	bb.MaxDistance = 750
+	bb.Parent = espFolder
+
+	local lbl = Instance.new("TextLabel")
+	lbl.Size = UDim2.new(1, 0, 1, 0)
+	lbl.BackgroundTransparency = 1
+	lbl.Font = Enum.Font.GothamBold
+	lbl.TextSize = 12
+	lbl.TextStrokeTransparency = 0.2
+	lbl.TextStrokeColor3 = Color3.new(0, 0, 0)
+	lbl.TextColor3 = mob and Color3.fromRGB(255, 75, 75) or Color3.fromRGB(95, 245, 145)
+	lbl.Text = (mob and "[MOB] " or "[ITEM] ") .. inst.Name
+	lbl.Parent = bb
+
+	espObjects[inst] = { bb = bb, lbl = lbl }
+end
+
+local function rescanEsp()
+	clearEsp()
+	if not State.esp then
+		return
+	end
+	for _, desc in ipairs(Workspace:GetDescendants()) do
+		attachEsp(desc)
+	end
+end
+
+rescanEsp()
+
+track(Workspace.DescendantAdded:Connect(function(desc: Instance)
+	if State.esp then
+		task.defer(function()
+			attachEsp(desc)
+		end)
+	end
+end))
+
+track(Workspace.DescendantRemoving:Connect(function(desc: Instance)
+	local data = espObjects[desc]
+	if data and data.bb then
+		pcall(function()
+			data.bb:Destroy()
+		end)
+		espObjects[desc] = nil
+	end
+end))
+
+-- واجهة ZINCO + لودنج النار والنينجا
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = ROOT_NAME
+screenGui.ResetOnSpawn = false
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screenGui.DisplayOrder = 1000
+screenGui.Parent = guiParent
+
+-- شاشة اللودنج
+local loadingFrame = Instance.new("Frame")
+loadingFrame.Name = "ZincoLoading"
+loadingFrame.Size = UDim2.new(1, 0, 1, 0)
+loadingFrame.BackgroundColor3 = Color3.fromRGB(9, 8, 12)
+loadingFrame.BorderSizePixel = 0
+loadingFrame.ZIndex = 300
+loadingFrame.Parent = screenGui
+
+local fireCore = Instance.new("Frame")
+fireCore.AnchorPoint = Vector2.new(0.5, 0.5)
+fireCore.Position = UDim2.new(0.5, 0, 0.5, 0)
+fireCore.Size = UDim2.new(0, 230, 0, 230)
+fireCore.BackgroundColor3 = Color3.fromRGB(255, 85, 18)
+fireCore.BackgroundTransparency = 0.25
+fireCore.BorderSizePixel = 0
+fireCore.ZIndex = 302
+fireCore.Parent = loadingFrame
+
+local fireCoreCorner = Instance.new("UICorner")
+fireCoreCorner.CornerRadius = UDim.new(1, 0)
+fireCoreCorner.Parent = fireCore
+
+local fireGrad = Instance.new("UIGradient")
+fireGrad.Color = ColorSequence.new({
+	ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 220, 65)),
+	ColorSequenceKeypoint.new(0.5, Color3.fromRGB(255, 80, 15)),
+	ColorSequenceKeypoint.new(1, Color3.fromRGB(110, 12, 5)),
+})
+fireGrad.Parent = fireCore
+
+local ninjaHolder = Instance.new("Frame")
+ninjaHolder.AnchorPoint = Vector2.new(0.5, 0.5)
+ninjaHolder.Position = UDim2.new(0.5, 0, 0.5, 0)
+ninjaHolder.Size = UDim2.new(0, 120, 0, 150)
+ninjaHolder.BackgroundTransparency = 1
+ninjaHolder.ZIndex = 305
+ninjaHolder.Parent = loadingFrame
+
+local nHead = Instance.new("Frame")
+nHead.AnchorPoint = Vector2.new(0.5, 0)
+nHead.Position = UDim2.new(0.5, 0, 0.05, 0)
+nHead.Size = UDim2.new(0, 52, 0, 46)
+nHead.BackgroundColor3 = Color3.fromRGB(20, 20, 26)
+nHead.BorderSizePixel = 0
+nHead.ZIndex = 306
+nHead.Parent = ninjaHolder
+
+local nHeadC = Instance.new("UICorner")
+nHeadC.CornerRadius = UDim.new(0, 12)
+nHeadC.Parent = nHead
+
+local nBand = Instance.new("Frame")
+nBand.Position = UDim2.new(0, 0, 0.28, 0)
+nBand.Size = UDim2.new(1, 0, 0, 10)
+nBand.BackgroundColor3 = Color3.fromRGB(235, 42, 42)
+nBand.BorderSizePixel = 0
+nBand.ZIndex = 307
+nBand.Parent = nHead
+
+local nEyeL = Instance.new("Frame")
+nEyeL.Position = UDim2.new(0.22, 0, 0.56, 0)
+nEyeL.Size = UDim2.new(0, 9, 0, 5)
+nEyeL.BackgroundColor3 = Color3.new(1, 1, 1)
+nEyeL.BorderSizePixel = 0
+nEyeL.ZIndex = 308
+nEyeL.Parent = nHead
+
+local nEyeR = Instance.new("Frame")
+nEyeR.Position = UDim2.new(0.6, 0, 0.56, 0)
+nEyeR.Size = UDim2.new(0, 9, 0, 5)
+nEyeR.BackgroundColor3 = Color3.new(1, 1, 1)
+nEyeR.BorderSizePixel = 0
+nEyeR.ZIndex = 308
+nEyeR.Parent = nHead
+
+local nBody = Instance.new("Frame")
+nBody.AnchorPoint = Vector2.new(0.5, 0)
+nBody.Position = UDim2.new(0.5, 0, 0.37, 0)
+nBody.Size = UDim2.new(0, 58, 0, 56)
+nBody.BackgroundColor3 = Color3.fromRGB(24, 24, 32)
+nBody.BorderSizePixel = 0
+nBody.ZIndex = 306
+nBody.Parent = ninjaHolder
+
+local nBodyC = Instance.new("UICorner")
+nBodyC.CornerRadius = UDim.new(0, 10)
+nBodyC.Parent = nBody
+
+local nSword = Instance.new("Frame")
+nSword.AnchorPoint = Vector2.new(0.5, 0.5)
+nSword.Position = UDim2.new(0.86, 10, 0.45, -10)
+nSword.Size = UDim2.new(0, 6, 0, 92)
+nSword.Rotation = 28
+nSword.BackgroundColor3 = Color3.fromRGB(215, 225, 240)
+nSword.BorderSizePixel = 0
+nSword.ZIndex = 305
+nSword.Parent = ninjaHolder
+
+local loadTitle = Instance.new("TextLabel")
+loadTitle.AnchorPoint = Vector2.new(0.5, 0)
+loadTitle.Position = UDim2.new(0.5, 0, 0.67, 0)
+loadTitle.Size = UDim2.new(0, 320, 0, 32)
+loadTitle.BackgroundTransparency = 1
+loadTitle.Font = Enum.Font.GothamBlack
+loadTitle.TextSize = 23
+loadTitle.TextColor3 = Color3.fromRGB(255, 130, 35)
+loadTitle.Text = "ZINCO | 99 NIGHTS"
+loadTitle.ZIndex = 308
+loadTitle.Parent = loadingFrame
+
+local loadSub = Instance.new("TextLabel")
+loadSub.AnchorPoint = Vector2.new(0.5, 0)
+loadSub.Position = UDim2.new(0.5, 0, 0.73, 0)
+loadSub.Size = UDim2.new(0, 320, 0, 24)
+loadSub.BackgroundTransparency = 1
+loadSub.Font = Enum.Font.GothamBold
+loadSub.TextSize = 13
+loadSub.TextColor3 = Color3.fromRGB(225, 225, 235)
+loadSub.Text = "جاري تشغيل أنظمة القتال والنار..."
+loadSub.ZIndex = 308
+loadSub.Parent = loadingFrame
+
+local embers: { { frame: Frame, speed: number, drift: number } } = {}
+for i = 1, 26 do
+	local sp = Instance.new("Frame")
+	local sz = math.random(6, 14)
+	sp.Size = UDim2.new(0, sz, 0, sz)
+	sp.Position = UDim2.new(math.random(30, 70) / 100, 0, math.random(46, 84) / 100, 0)
+	sp.BackgroundColor3 = (i % 2 == 0) and Color3.fromRGB(255, 185, 45) or Color3.fromRGB(255, 65, 20)
+	sp.BorderSizePixel = 0
+	sp.ZIndex = 303
+	sp.Parent = loadingFrame
+
+	local sc = Instance.new("UICorner")
+	sc.CornerRadius = UDim.new(1, 0)
+	sc.Parent = sp
+
+	table.insert(embers, {
+		frame = sp,
+		speed = math.random(30, 70) / 100,
+		drift = math.random(-14, 14) / 100,
+	})
+end
+
+-- أزرار الصعود والنزول للموبايل عند تشغيل Fly
+local mobileFlyPad = Instance.new("Frame")
+mobileFlyPad.Name = "MobileFlyPad"
+mobileFlyPad.Size = UDim2.new(0, 64, 0, 128)
+mobileFlyPad.Position = UDim2.new(1, -82, 0.55, -64)
+mobileFlyPad.BackgroundTransparency = 1
+mobileFlyPad.Visible = false
+mobileFlyPad.Parent = screenGui
+
+local upBtn = Instance.new("TextButton")
+upBtn.Size = UDim2.new(1, 0, 0, 56)
+upBtn.Position = UDim2.new(0, 0, 0, 0)
+upBtn.BackgroundColor3 = Color3.fromRGB(225, 85, 25)
+upBtn.Font = Enum.Font.GothamBlack
+upBtn.TextSize = 14
+upBtn.TextColor3 = Color3.new(1, 1, 1)
+upBtn.Text = "UP"
+upBtn.Parent = mobileFlyPad
+
+local upCorner = Instance.new("UICorner")
+upCorner.CornerRadius = UDim.new(0, 10)
+upCorner.Parent = upBtn
+
+local downBtn = Instance.new("TextButton")
+downBtn.Size = UDim2.new(1, 0, 0, 56)
+downBtn.Position = UDim2.new(0, 0, 0, 68)
+downBtn.BackgroundColor3 = Color3.fromRGB(40, 40, 52)
+downBtn.Font = Enum.Font.GothamBlack
+downBtn.TextSize = 14
+downBtn.TextColor3 = Color3.new(1, 1, 1)
+downBtn.Text = "DOWN"
+downBtn.Parent = mobileFlyPad
+
+local downCorner = Instance.new("UICorner")
+downCorner.CornerRadius = UDim.new(0, 10)
+downCorner.Parent = downBtn
+
+track(upBtn.MouseButton1Down:Connect(function()
+	State.flyVertical = 1
+end))
+track(upBtn.MouseButton1Up:Connect(function()
+	if State.flyVertical == 1 then State.flyVertical = 0 end
+end))
+track(upBtn.MouseLeave:Connect(function()
+	if State.flyVertical == 1 then State.flyVertical = 0 end
+end))
+
+track(downBtn.MouseButton1Down:Connect(function()
+	State.flyVertical = -1
+end))
+track(downBtn.MouseButton1Up:Connect(function()
+	if State.flyVertical == -1 then State.flyVertical = 0 end
+end))
+track(downBtn.MouseLeave:Connect(function()
+	if State.flyVertical == -1 then State.flyVertical = 0 end
+end))
+
+-- القائمة الرئيسية ZINCO
+local mainPanel = Instance.new("Frame")
+mainPanel.Name = "ZincoMainPanel"
+mainPanel.Size = UDim2.new(0, 285, 0, 390)
+mainPanel.Position = UDim2.new(0.5, -142, 0.5, -195)
+mainPanel.BackgroundColor3 = Color3.fromRGB(15, 15, 21)
+mainPanel.BorderSizePixel = 0
+mainPanel.Active = true
+mainPanel.Draggable = true
+mainPanel.Visible = false
+mainPanel.Parent = screenGui
+
+local panelCorner = Instance.new("UICorner")
+panelCorner.CornerRadius = UDim.new(0, 10)
+panelCorner.Parent = mainPanel
+
+local panelStroke = Instance.new("UIStroke")
+panelStroke.Color = Color3.fromRGB(255, 95, 25)
+panelStroke.Thickness = 1.5
+panelStroke.Parent = mainPanel
+
+local topBar = Instance.new("Frame")
+topBar.Size = UDim2.new(1, 0, 0, 38)
+topBar.BackgroundColor3 = Color3.fromRGB(24, 18, 22)
+topBar.BorderSizePixel = 0
+topBar.Parent = mainPanel
+
+local topCorner = Instance.new("UICorner")
+topCorner.CornerRadius = UDim.new(0, 10)
+topCorner.Parent = topBar
+
+local titleLbl = Instance.new("TextLabel")
+titleLbl.Position = UDim2.new(0, 12, 0, 0)
+titleLbl.Size = UDim2.new(1, -80, 1, 0)
+titleLbl.BackgroundTransparency = 1
+titleLbl.Font = Enum.Font.GothamBlack
+titleLbl.TextSize = 14
+titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+titleLbl.TextColor3 = Color3.fromRGB(255, 125, 35)
+titleLbl.Text = "ZINCO | 99 NIGHTS"
+titleLbl.Parent = topBar
+
+local minBtn = Instance.new("TextButton")
+minBtn.Size = UDim2.new(0, 28, 0, 24)
+minBtn.Position = UDim2.new(1, -64, 0.5, -12)
+minBtn.BackgroundColor3 = Color3.fromRGB(38, 38, 48)
+minBtn.Font = Enum.Font.GothamBold
+minBtn.TextSize = 14
+minBtn.TextColor3 = Color3.new(1, 1, 1)
+minBtn.Text = "-"
+minBtn.Parent = topBar
+
+local minCorner = Instance.new("UICorner")
+minCorner.CornerRadius = UDim.new(0, 6)
+minCorner.Parent = minBtn
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Size = UDim2.new(0, 28, 0, 24)
+closeBtn.Position = UDim2.new(1, -32, 0.5, -12)
+closeBtn.BackgroundColor3 = Color3.fromRGB(165, 35, 45)
+closeBtn.Font = Enum.Font.GothamBold
+closeBtn.TextSize = 12
+closeBtn.TextColor3 = Color3.new(1, 1, 1)
+closeBtn.Text = "X"
+closeBtn.Parent = topBar
+
+local closeCorner = Instance.new("UICorner")
+closeCorner.CornerRadius = UDim.new(0, 6)
+closeCorner.Parent = closeBtn
+
+local scrollBody = Instance.new("ScrollingFrame")
+scrollBody.Position = UDim2.new(0, 8, 0, 44)
+scrollBody.Size = UDim2.new(1, -16, 1, -52)
+scrollBody.BackgroundTransparency = 1
+scrollBody.ScrollBarThickness = 4
+scrollBody.CanvasSize = UDim2.new(0, 0, 0, 565)
+scrollBody.Parent = mainPanel
+
+local listLayout = Instance.new("UIListLayout")
+listLayout.Padding = UDim.new(0, 7)
+listLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+listLayout.Parent = scrollBody
+
+local function makeToggle(labelText: string, defaultOn: boolean, onChanged: (boolean) -> ())
+	local active = defaultOn
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(1, -6, 0, 34)
+	btn.BackgroundColor3 = active and Color3.fromRGB(205, 75, 20) or Color3.fromRGB(28, 28, 36)
+	btn.BorderSizePixel = 0
+	btn.Font = Enum.Font.GothamBold
+	btn.TextSize = 12
+	btn.TextColor3 = Color3.fromRGB(238, 238, 244)
+	btn.Text = labelText .. (active and ": ON" or ": OFF")
+	btn.Parent = scrollBody
+
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, 7)
+	c.Parent = btn
+
+	track(btn.MouseButton1Click:Connect(function()
+		active = not active
+		btn.BackgroundColor3 = active and Color3.fromRGB(205, 75, 20) or Color3.fromRGB(28, 28, 36)
+		btn.Text = labelText .. (active and ": ON" or ": OFF")
+		onChanged(active)
+	end))
+end
+
+local function makeAction(labelText: string, color: Color3, onClick: () -> ())
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(1, -6, 0, 34)
+	btn.BackgroundColor3 = color
+	btn.BorderSizePixel = 0
+	btn.Font = Enum.Font.GothamBold
+	btn.TextSize = 12
+	btn.TextColor3 = Color3.new(1, 1, 1)
+	btn.Text = labelText
+	btn.Parent = scrollBody
+
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, 7)
+	c.Parent = btn
+
+	track(btn.MouseButton1Click:Connect(onClick))
+end
+
+local function makeStepper(prefix: string, getText: () -> string, onDec: () -> (), onInc: () -> ())
+	local row = Instance.new("Frame")
+	row.Size = UDim2.new(1, -6, 0, 36)
+	row.BackgroundColor3 = Color3.fromRGB(24, 24, 32)
+	row.BorderSizePixel = 0
+	row.Parent = scrollBody
+
+	local rc = Instance.new("UICorner")
+	rc.CornerRadius = UDim.new(0, 7)
+	rc.Parent = row
+
+	local decBtn = Instance.new("TextButton")
+	decBtn.Size = UDim2.new(0, 42, 1, -6)
+	decBtn.Position = UDim2.new(0, 3, 0, 3)
+	decBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 58)
+	decBtn.Font = Enum.Font.GothamBlack
+	decBtn.TextSize = 15
+	decBtn.TextColor3 = Color3.new(1, 1, 1)
+	decBtn.Text = "-"
+	decBtn.Parent = row
+
+	local dc = Instance.new("UICorner")
+	dc.CornerRadius = UDim.new(0, 6)
+	dc.Parent = decBtn
+
+	local lbl = Instance.new("TextLabel")
+	lbl.Position = UDim2.new(0, 48, 0, 0)
+	lbl.Size = UDim2.new(1, -96, 1, 0)
+	lbl.BackgroundTransparency = 1
+	lbl.Font = Enum.Font.GothamBold
+	lbl.TextSize = 12
+	lbl.TextColor3 = Color3.fromRGB(240, 240, 248)
+	lbl.Text = prefix .. ": " .. getText()
+	lbl.Parent = row
+
+	local incBtn = Instance.new("TextButton")
+	incBtn.Size = UDim2.new(0, 42, 1, -6)
+	incBtn.Position = UDim2.new(1, -45, 0, 3)
+	incBtn.BackgroundColor3 = Color3.fromRGB(215, 80, 22)
+	incBtn.Font = Enum.Font.GothamBlack
+	incBtn.TextSize = 15
+	incBtn.TextColor3 = Color3.new(1, 1, 1)
+	incBtn.Text = "+"
+	incBtn.Parent = row
+
+	local ic = Instance.new("UICorner")
+	ic.CornerRadius = UDim.new(0, 6)
+	ic.Parent = incBtn
+
+	track(decBtn.MouseButton1Click:Connect(function()
+		onDec()
+		lbl.Text = prefix .. ": " .. getText()
+	end))
+
+	track(incBtn.MouseButton1Click:Connect(function()
+		onInc()
+		lbl.Text = prefix .. ": " .. getText()
+	end))
+end
+
+makeToggle("Kill Aura", false, function(v)
+	State.killAura = v
+end)
+
+makeToggle("Hitbox Expander", false, function(v)
+	State.hitbox = v
+	if not v then
+		restoreHitboxes()
+	end
+end)
+
+makeToggle("ESP Items & Mobs", true, function(v)
+	State.esp = v
+	rescanEsp()
+end)
+
+makeToggle("God Mode", false, function(v)
+	State.godMode = v
+end)
+
+makeToggle("Inf Jump", false, function(v)
+	State.infJump = v
+end)
+
+makeToggle("Fly", false, function(v)
+	State.fly = v
+	State.flyVertical = 0
+	mobileFlyPad.Visible = v
+	local _, hum, root = getCharacterParts()
+	if hum and root then
+		hum.PlatformStand = v
+		if not v then
+			root.AssemblyLinearVelocity = Vector3.zero
+		end
+	end
+end)
+
+makeToggle("Speed Boost", false, function(v)
+	State.speedEnabled = v
+end)
+
+makeToggle("Auto Campfire", false, function(v)
+	State.autoCampfire = v
+	if v then
+		task.spawn(feedCampfireStep)
+	end
+end)
+
+makeStepper("Speed", function()
+	return tostring(State.walkSpeed)
+end, function()
+	State.walkSpeed = math.max(16, State.walkSpeed - 4)
+end, function()
+	State.walkSpeed = math.min(100, State.walkSpeed + 4)
+end)
+
+makeStepper("Fly Speed", function()
+	return tostring(State.flySpeed)
+end, function()
+	State.flySpeed = math.max(15, State.flySpeed - 6)
+end, function()
+	State.flySpeed = math.min(140, State.flySpeed + 6)
+end)
+
+makeAction("Bring Items", Color3.fromRGB(35, 120, 75), bringAllItems)
+makeAction("TP Campfire", Color3.fromRGB(165, 85, 25), tpCampfire)
+
+track(minBtn.MouseButton1Click:Connect(function()
+	State.minimized = not State.minimized
+	scrollBody.Visible = not State.minimized
+	mainPanel.Size = State.minimized and UDim2.new(0, 285, 0, 38) or UDim2.new(0, 285, 0, 390)
+	minBtn.Text = State.minimized and "+" or "-"
+end))
+
+track(closeBtn.MouseButton1Click:Connect(cleanup))
+
+track(UserInputService.JumpRequest:Connect(function()
+	if State.infJump then
+		local _, hum = getCharacterParts()
+		if hum then
+			hum:ChangeState(Enum.HumanoidStateType.Jumping)
+		end
+	end
+end))
+
+-- تشغيل أنيميشن اللودنج
+task.spawn(function()
+	local elapsed = 0
+	local animConn
+	animConn = RunService.RenderStepped:Connect(function(dt)
+		if not loadingFrame.Parent then
+			if animConn then
+				animConn:Disconnect()
+			end
+			return
+		end
+		elapsed += dt
+		fireCore.Rotation += dt * 140
+		local pulse = 225 + math.sin(elapsed * 8) * 28
+		fireCore.Size = UDim2.new(0, pulse, 0, pulse)
+		ninjaHolder.Position = UDim2.new(0.5, 0, 0.5 + math.sin(elapsed * 5) * 0.015, 0)
+
+		for _, emb in ipairs(embers) do
+			local p = emb.frame.Position
+			local ny = p.Y.Scale - emb.speed * dt
+			local nx = p.X.Scale + emb.drift * dt
+			if ny < 0.24 then
+				ny = math.random(62, 82) / 100
+				nx = math.random(32, 68) / 100
+			end
+			emb.frame.Position = UDim2.new(nx, 0, ny, 0)
+		end
+	end)
+
+	task.wait(0.85)
+	if loadSub.Parent then
+		loadSub.Text = "تجهيز Kill Aura و Auto Campfire..."
+	end
+	task.wait(0.85)
+	if loadSub.Parent then
+		loadSub.Text = "جاهز! ZINCO يعمل الآن"
+	end
+	task.wait(0.65)
+
+	if animConn then
+		animConn:Disconnect()
+	end
+
+	TweenService:Create(loadingFrame, TweenInfo.new(0.35), { BackgroundTransparency = 1 }):Play()
+	for _, d in ipairs(loadingFrame:GetDescendants()) do
+		if d:IsA("TextLabel") then
+			TweenService:Create(d, TweenInfo.new(0.3), { TextTransparency = 1 }):Play()
+		elseif d:IsA("Frame") then
+			TweenService:Create(d, TweenInfo.new(0.3), { BackgroundTransparency = 1 }):Play()
+		end
+	end
+	task.wait(0.38)
+	pcall(function()
+		loadingFrame:Destroy()
+	end)
+	mainPanel.Visible = true
+end)
+
+-- الحلقة الرئيسية للقتال والحركة والـ ESP والنار
+local combatAccum = 0
+local espAccum = 0
+local fireAccum = 0
+
+track(RunService.Heartbeat:Connect(function(dt: number)
+	local char, hum, root = getCharacterParts()
+
+	-- God Mode
+	if State.godMode and hum then
+		if hum.Health > 0 and hum.Health < hum.MaxHealth then
+			hum.Health = hum.MaxHealth
+		end
+		hum:SetStateEnabled(Enum.HumanoidStateType.Dead, false)
+	end
+
+	-- Fly + Speed
+	if hum and root then
+		local moveDir = hum.MoveDirection
+		if State.fly then
+			hum.PlatformStand = true
+			local camCF = Camera.CFrame
+			local flatLook = Vector3.new(camCF.LookVector.X, 0, camCF.LookVector.Z)
+			local flatRight = Vector3.new(camCF.RightVector.X, 0, camCF.RightVector.Z)
+			local flyDir = Vector3.zero
+
+			if moveDir.Magnitude > 0.05 and flatLook.Magnitude > 0.01 and flatRight.Magnitude > 0.01 then
+				local forwardAmt = moveDir:Dot(flatLook.Unit)
+				local rightAmt = moveDir:Dot(flatRight.Unit)
+				flyDir = (camCF.LookVector * forwardAmt) + (camCF.RightVector * rightAmt)
+			end
+
+			local vert = State.flyVertical
+			if UserInputService:IsKeyDown(Enum.KeyCode.Space) then
+				vert = 1
+			elseif UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then
+				vert = -1
+			end
+
+			if vert ~= 0 then
+				flyDir += Vector3.new(0, vert, 0)
+			end
+
+			if flyDir.Magnitude > 0.01 then
+				root.AssemblyLinearVelocity = flyDir.Unit * State.flySpeed
+			else
+				root.AssemblyLinearVelocity = Vector3.zero
+			end
+		elseif State.speedEnabled and moveDir.Magnitude > 0.05 then
+			local flat = Vector3.new(moveDir.X, 0, moveDir.Z).Unit
+			root.AssemblyLinearVelocity = Vector3.new(flat.X * State.walkSpeed, root.AssemblyLinearVelocity.Y, flat.Z * State.walkSpeed)
+		end
+	end
+
+	combatAccum += dt
+	if combatAccum >= 0.15 then
+		combatAccum = 0
+
+		if (State.killAura or State.hitbox) and root then
+			local charsFolder = Workspace:FindFirstChild("Characters")
+			local scanList = charsFolder and charsFolder:GetChildren() or Workspace:GetDescendants()
+
+			for _, mob in ipairs(scanList) do
+				if isMapMob(mob) then
+					local mobRoot = getEntityRoot(mob)
+					local touchZone = mob:FindFirstChild("TouchZone") :: BasePart?
+					local targetPart = touchZone or mobRoot
+					local mobHum = mob:FindFirstChildOfClass("Humanoid")
+
+					if targetPart and (not mobHum or mobHum.Health > 0) then
+						if State.hitbox then
+							if not originalHitboxes[targetPart] then
+								originalHitboxes[targetPart] = { size = targetPart.Size, trans = targetPart.Transparency }
+							end
+							targetPart.Size = Vector3.new(State.hitboxSize, State.hitboxSize, State.hitboxSize)
+							targetPart.Transparency = 0.65
+							targetPart.CanCollide = false
+						end
+
+						if State.killAura then
+							local dist = (targetPart.Position - root.Position).Magnitude
+							if dist <= State.auraRange then
+								local tool = char and char:FindFirstChildOfClass("Tool")
+								if tool then
+									pcall(function()
+										tool:Activate()
+									end)
+									local handle = tool:FindFirstChild("Handle")
+									if handle and handle:IsA("BasePart") and type(firetouchinterest) == "function" then
+										pcall(function()
+											firetouchinterest(handle, targetPart, 0)
+											firetouchinterest(handle, targetPart, 1)
+										end)
+									end
+								end
+
+								local npcEvent = mob:FindFirstChild("NpcEvent", true)
+								if npcEvent and npcEvent:IsA("RemoteEvent") then
+									pcall(function()
+										npcEvent:FireServer("Damage", 100)
+										npcEvent:FireServer("Hit", targetPart)
+									end)
+								end
+
+								if mobHum then
+									pcall(function()
+										mobHum:TakeDamage(mobHum.MaxHealth)
+									end)
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+
+	fireAccum += dt
+	if fireAccum >= 1.2 then
+		fireAccum = 0
+		if State.autoCampfire then
+			task.spawn(feedCampfireStep)
+		end
+	end
+
+	espAccum += dt
+	if espAccum >= 0.25 then
+		espAccum = 0
+		if State.esp and root then
+			for obj, data in pairs(espObjects) do
+				if not obj.Parent or not data.bb.Parent then
+					pcall(function()
+						data.bb:Destroy()
+					end)
+					espObjects[obj] = nil
+				else
+					local part = getEntityRoot(obj)
+					if part then
+						local dist = math.floor((part.Position - root.Position).Magnitude)
+						local mob = isMapMob(obj)
+						data.lbl.Text = (mob and "[MOB] " or "[ITEM] ") .. obj.Name .. " [" .. tostring(dist) .. "m]"
+					end
+				end
+			end
+		end
+	end
+end))
